@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>教師のための席替えアプリ</title>
+<style>
+  body { font-family: sans-serif; text-align: center; }
+  .seat { 
+    display:inline-flex; justify-content:center; align-items:center;
+    width:70px; height:70px; margin:3px; border:1px solid #444;
+    cursor:pointer; font-weight:bold;
+  }
+  .boy { background:#cce0ff; color:#003366; }
+  .girl { background:#ffd6d6; color:#660000; }
+  .empty { background:#eee; color:#666; }
+  .grid { display:inline-block; margin-top:15px; }
+  .row { display:flex; justify-content:center; }
+  #names { display:flex; justify-content:center; gap:40px; margin:15px 0; }
+  #names div { display:flex; flex-direction:column; align-items:center; }
+  #names input { margin:3px 0; }
+  .hidden { display:none; }
+  .fixed { border:3px solid red !important; }
+
+  @media print {
+    body * { visibility: hidden; }
+    #printArea, #printArea * { visibility: visible; }
+    #printArea { position: absolute; top: 0; left: 0; width: 100%; }
+  }
+</style>
+</head>
+<body>
+
+<h1>教師のための席替えアプリ</h1>
+
+<!-- ステップ1: 人数入力 -->
+<div id="step1">
+  男子人数: <input type="number" id="boysCount" min="0" value="5">
+  女子人数: <input type="number" id="girlsCount" min="0" value="5">
+  <button onclick="calcSeats()">席数を計算</button>
+</div>
+
+<!-- ステップ2: レイアウト選択 & 空席指定 -->
+<div id="step2" class="hidden">
+  <div id="seatOptions"></div>
+  <div id="gridArea"></div>
+  <button onclick="goNameInput()">空席を空席数分指定し確定</button>
+  <button onclick="backToStep1()">戻る</button>
+</div>
+
+<!-- ステップ3: 名前入力 -->
+<div id="step3" class="hidden">
+  <div id="names"></div>
+  <button onclick="goFixedStep()">決定</button>
+  <button onclick="backToStep2()">戻る</button>
+</div>
+
+<!-- ステップ4: 固定席確認と設定 -->
+<div id="step4" class="hidden">
+  <p>特定の生徒を特定の席に固定しますか？</p>
+  <button onclick="askFixedYes()">はい</button>
+  <button onclick="goAssignStep()">いいえ</button>
+  <div id="fixedAssign" class="hidden">
+    <p>生徒を選んで席をクリックしてください（赤枠が固定）</p>
+    <select id="fixedStudentSelect"></select>
+    <button onclick="finishFixedAssign()">固定を確定</button>
+    <div id="gridAreaFixed"></div>
+  </div>
+  <button onclick="backToStep3()">戻る</button>
+</div>
+
+<!-- ステップ5: 配置 & 入れ替え -->
+<div id="step5" class="hidden">
+  <p style="color:green; font-weight:bold;">
+    ※座席をクリックすると入れ替えができます<br>
+    ※配置ボタンは何度でもクリックできます
+  </p>
+  <div id="gridAreaFinal"></div>
+  <div id="assignButtons">
+    <button onclick="assignSeats('random')">ランダム配置</button>
+    <button onclick="assignSeats('alternate')">交互配置</button>
+  </div>
+  <button onclick="backToStep4()">戻る</button>
+  <button onclick="goPrintStep()">決定して印刷</button>
+</div>
+
+<!-- ステップ6: 印刷 -->
+<div id="step6" class="hidden">
+  <p>クラス名などを入力してください（例: 3年2組）</p>
+  <input type="text" id="className" placeholder="クラス名を入力"><br><br>
+
+  <label><input type="checkbox" id="bwMode"> 白黒印刷モード</label><br>
+  <label><input type="checkbox" id="nameMask"> 名前を語尾〇に変換</label><br><br>
+
+  <button onclick="printSeats()">印刷</button>
+  <button onclick="backToStep5()">戻る</button>
+
+  <div id="printArea" class="hidden">
+    <h2 id="printClassName"></h2>
+    <div id="printSeatsGrid"></div>
+  </div>
+</div>
+
+<script>
+let rows=0, cols=0;
+let selectedSeat=null;
+let emptyPreviewSeats = {};
+let allowedEmptySeats = 0;
+let fixedSeats = {};
+let boys=[], girls=[];
+
+function calcSeats(){
+  const boysN = parseInt(document.getElementById("boysCount").value);
+  const girlsN = parseInt(document.getElementById("girlsCount").value);
+  const total = boysN + girlsN;
+  if(total===0){ alert("人数を入力してください"); return; }
+
+  let options = [];
+  for(let r=1; r<=total; r++){
+    let c = Math.ceil(total/r);
+    options.push({rows:r, cols:c, diff:Math.abs(r-c), empty:r*c-total});
+  }
+  options.sort((a,b)=>a.diff-b.diff);
+  options = options.slice(0,4);
+
+  let html="";
+  options.forEach((o,i)=>{
+    html += `<label>
+               <input type="radio" name="layout" 
+                      value="${o.rows}x${o.cols}" 
+                      data-empty="${o.empty}" 
+                      ${i==0?"checked":""}
+                      onchange="showLayout(this)">
+               ${o.rows}行 × ${o.cols}列 (余り:${o.empty})
+             </label><br>`;
+  });
+  document.getElementById("seatOptions").innerHTML=html;
+
+  document.getElementById("step1").classList.add("hidden");
+  document.getElementById("step2").classList.remove("hidden");
+
+  document.querySelector("input[name=layout]:checked").dispatchEvent(new Event("change"));
+}
+
+function showLayout(radio){
+  const val = radio.value;
+  rows=parseInt(val.split("x")[0]);
+  cols=parseInt(val.split("x")[1]);
+  allowedEmptySeats = parseInt(radio.dataset.empty);
+  emptyPreviewSeats = {}; selectedSeat=null;
+
+  let html="<div class='grid'>";
+  let index=0;
+  for(let r=0;r<rows;r++){
+    html+="<div class='row'>";
+    for(let c=0;c<cols;c++){
+      html+=`<div class='seat' data-index="${index}" onclick="toggleEmpty(this)">席</div>`;
+      index++;
+    }
+    html+="</div>";
+  }
+  html+="</div>";
+  document.getElementById("gridArea").innerHTML=html;
+}
+
+function toggleEmpty(seat){
+  const idx = seat.dataset.index;
+  if(seat.classList.contains("empty")){
+    seat.classList.remove("empty"); seat.textContent="席"; delete emptyPreviewSeats[idx];
+  } else {
+    if(Object.keys(emptyPreviewSeats).length >= allowedEmptySeats){
+      alert("これ以上空席は指定できません"); return;
+    }
+    seat.classList.add("empty"); seat.textContent="空席"; emptyPreviewSeats[idx] = true;
+  }
+}
+
+function goNameInput(){
+  const boysN = parseInt(document.getElementById("boysCount").value);
+  const girlsN = parseInt(document.getElementById("girlsCount").value);
+
+  let html=`<div><h3 style="color:blue">男子</h3>`;
+  for(let i=0;i<boysN;i++) html+=`<input placeholder="男子${i+1}">`;
+  html+=`</div><div><h3 style="color:red">女子</h3>`;
+  for(let i=0;i<girlsN;i++) html+=`<input placeholder="女子${i+1}">`;
+  html+=`</div>`;
+  document.getElementById("names").innerHTML=html;
+
+  document.getElementById("step2").classList.add("hidden");
+  document.getElementById("step3").classList.remove("hidden");
+}
+
+function goFixedStep(){
+  boys=[]; girls=[];
+  document.querySelectorAll("#names div:first-child input").forEach(inp=>{
+    boys.push({name:inp.value||"男子", gender:"boy"});
+  });
+  document.querySelectorAll("#names div:last-child input").forEach(inp=>{
+    girls.push({name:inp.value||"女子", gender:"girl"});
+  });
+
+  document.getElementById("step3").classList.add("hidden");
+  document.getElementById("step4").classList.remove("hidden");
+}
+
+function askFixedYes(){
+  let sel=document.getElementById("fixedStudentSelect");
+  sel.innerHTML="";
+  boys.concat(girls).forEach(s=>{
+    let opt=document.createElement("option");
+    opt.value=JSON.stringify(s); opt.textContent=s.name;
+    sel.appendChild(opt);
+  });
+
+  document.getElementById("gridAreaFixed").innerHTML=document.getElementById("gridArea").innerHTML;
+  document.querySelectorAll("#gridAreaFixed .seat").forEach(seat=>{
+    seat.onclick=function(){ fixSeat(seat); };
+  });
+  document.getElementById("fixedAssign").classList.remove("hidden");
+}
+
+function fixSeat(seat){
+  const s=JSON.parse(document.getElementById("fixedStudentSelect").value);
+  seat.textContent=s.name;
+  seat.className="seat fixed "+s.gender;
+  fixedSeats[seat.dataset.index]=s;
+}
+
+function finishFixedAssign(){ goAssignStep(); }
+
+function goAssignStep(){
+  document.getElementById("gridAreaFinal").innerHTML=document.getElementById("gridArea").innerHTML;
+  document.querySelectorAll("#gridAreaFinal .seat").forEach(seat=>{
+    seat.onclick=function(){ swapSeat(seat); };
+  });
+  document.getElementById("step4").classList.add("hidden");
+  document.getElementById("step5").classList.remove("hidden");
+}
+
+function swapSeat(seat){
+  if(seat.classList.contains("empty")||seat.classList.contains("fixed")) return;
+  if(selectedSeat==null){
+    selectedSeat=seat; seat.style.border="3px solid green";
+  } else {
+    let tmp=selectedSeat.textContent; let tmpClass=[...selectedSeat.classList];
+    selectedSeat.textContent=seat.textContent; selectedSeat.className=seat.className;
+    seat.textContent=tmp; seat.className=tmpClass.join(" ");
+    selectedSeat.style.border="1px solid #444"; selectedSeat=null;
+  }
+}
+
+function assignSeats(mode){
+  let boysPool=[...boys].sort(()=>Math.random()-0.5);
+  let girlsPool=[...girls].sort(()=>Math.random()-0.5);
+
+  Object.values(fixedSeats).forEach(s=>{
+    if(s.gender==="boy"){ boysPool = boysPool.filter(b=>b.name!==s.name); }
+    else if(s.gender==="girl"){ girlsPool = girlsPool.filter(g=>g.name!==s.name); }
+  });
+
+  const seats=document.querySelectorAll("#gridAreaFinal .seat");
+  let students=[];
+  if(mode==="random"){
+    students = boysPool.concat(girlsPool).sort(()=>Math.random()-0.5);
+  } else if(mode==="alternate"){
+    let max=Math.max(boysPool.length,girlsPool.length);
+    for(let i=0;i<max;i++){
+      if(boysPool[i]) students.push(boysPool[i]);
+      if(girlsPool[i]) students.push(girlsPool[i]);
+    }
+  }
+
+  let idx=0;
+  seats.forEach(seat=>{
+    if(seat.classList.contains("empty")) return;
+    if(fixedSeats[seat.dataset.index]){
+      let s=fixedSeats[seat.dataset.index];
+      seat.textContent=s.name; seat.className="seat fixed "+s.gender; return;
+    }
+    seat.className="seat";
+    if(idx<students.length){
+      let s=students[idx++]; seat.textContent=s.name; seat.classList.add(s.gender);
+    } else { seat.textContent="空席"; seat.classList.add("empty"); }
+  });
+}
+
+function goPrintStep(){
+  document.getElementById("step5").classList.add("hidden");
+  document.getElementById("step6").classList.remove("hidden");
+  document.getElementById("printSeatsGrid").innerHTML=document.getElementById("gridAreaFinal").innerHTML;
+}
+
+function printSeats(){
+  const className=document.getElementById("className").value;
+  const bw=document.getElementById("bwMode").checked;
+  const mask=document.getElementById("nameMask").checked;
+  document.getElementById("printClassName").textContent=className;
+
+  let clone=document.getElementById("gridAreaFinal").cloneNode(true);
+  if(bw){ clone.querySelectorAll(".seat").forEach(seat=>{ seat.className="seat"; }); }
+  if(mask){
+    clone.querySelectorAll(".seat").forEach(seat=>{
+      if(seat.textContent && !seat.classList.contains("empty")){
+        let name=seat.textContent; seat.textContent = name.slice(0,-1) + "〇";
+      }
+    });
+  }
+  document.getElementById("printSeatsGrid").innerHTML=clone.innerHTML;
+  document.getElementById("printArea").classList.remove("hidden");
+  window.print();
+}
+
+function backToStep1(){ document.getElementById("step2").classList.add("hidden"); document.getElementById("step1").classList.remove("hidden"); }
+function backToStep2(){ document.getElementById("step3").classList.add("hidden"); document.getElementById("step2").classList.remove("hidden"); }
+function backToStep3(){ document.getElementById("step4").classList.add("hidden"); document.getElementById("step3").classList.remove("hidden"); }
+function backToStep4(){ document.getElementById("step5").classList.add("hidden"); document.getElementById("step4").classList.remove("hidden"); }
+function backToStep5(){ document.getElementById("step6").classList.add("hidden"); document.getElementById("step5").classList.remove("hidden"); }
+</script>
+</body>
+</html>
